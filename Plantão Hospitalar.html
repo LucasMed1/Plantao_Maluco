@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Plantão Hospitalar</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Plantão Hospitalar</h1><p>Atenda os pacientes antes que o tempo acabe.</p></div>
+    <button id="restartBtn">Reiniciar <kbd>R</kbd></button>
+  </header>
+  <div class="layout">
+    <section class="game-panel">
+      <div class="canvas-wrap"><canvas id="game" aria-label="Mapa do hospital"></canvas><div id="overlay" class="overlay hidden"></div></div>
+    </section>
+    <aside>
+      <section class="side-card status-card">
+        <div class="timer-row"><span>Tempo restante</span><strong id="clock">10:00</strong></div>
+        <div class="wave-row"><span id="wave">Onda 1 de 4</span><span id="wavePace">Chegadas tranquilas</span></div>
+        <div class="score-row"><span>Pontos <b id="score">0</b></span><span>Salvos <b id="saved">0</b></span><span>Perdidos <b id="lost">0</b></span></div>
+        <p id="message" class="message">Os pacientes estão chegando.</p>
+        <p id="inventory" class="inventory">Remédio: nenhum</p>
+      </section>
+      <section class="side-card instructions">
+        <h2>Comandos</h2>
+        <p><kbd>WASD</kbd> ou <kbd>↑ ↓ ← →</kbd> mover</p>
+        <p><kbd>Espaço</kbd> pegar 1 remédio ou entregar 1 dose</p>
+        <p><kbd>P</kbd> pausar · <kbd>R</kbd> reiniciar</p>
+        <p class="tip">Pegue um remédio por vez na farmácia 💊. No leito: verde precisa de 1 dose, amarelo de 2 e vermelho de 3. O prazo de 30 s começa no leito e reinicia a cada dose. Alta: +10, +20 ou +30 pontos; paciente perdido: desconta esses pontos.</p>
+      </section>
+    </aside>
+  </div>
+</main>
+<script src="game.js"></script>
+</body>
+</html>

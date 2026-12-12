@@ -1,125 +1,195 @@
-// ---------- Mapa (linha, coluna). # = parede ----------
-const MAP=[
-"###############",
-"#.............#",
-"#.###.###.###.#",
-"#.#....#....#.#",
-"#.#.##...##.#.#",
-"#....#.R.#....#",
-"#.#.##...##.#.#",
-"#.#....#....#.#",
-"#P###.###.###.#",
-"#............E#",
-"###############"];
-const H=MAP.length,W=MAP[0].length,T=44;
-const START=[8,1],RELIC=[5,7],EXIT=[9,13];
-// Circuito de patrulha pelo corredor externo, passando pela linha da saída.
-const PATROL=[];
-for(let c=13;c>=1;c--)PATROL.push([1,c]);
-for(let r=2;r<=9;r++)PATROL.push([r,1]);
-for(let c=2;c<=13;c++)PATROL.push([9,c]);
-for(let r=8;r>=2;r--)PATROL.push([r,13]);
-// Circuito interno ao redor das galerias centrais.
-const INNER_PATROL=[[4,6],[4,7],[4,8],[5,8],[6,8],[6,7],[6,6],[5,6]];
-const GUARD_PATROLS=[PATROL,INNER_PATROL];
-const D=[[-1,0],[1,0],[0,-1],[0,1]],FF='Newsreader,Georgia,serif';
-const $=id=>document.getElementById(id),cv=$('cv'),x=cv.getContext('2d');
-cv.width=W*T*2;cv.height=H*T*2;x.scale(2,2);x.textAlign='center';x.textBaseline='middle';
-const wall=(r,c)=>r<0||r>=H||c<0||c>=W||MAP[r][c]=='#',eq=(a,b)=>a[0]==b[0]&&a[1]==b[1];
-let S;
+// Plantão Hospitalar: protótipo de logística com A* e FSM em JavaScript puro.
+const GRID_W=23,GRID_H=15,CELL=36,TICK_MS=450,TOTAL_MS=6*60*1000,WAVE_MS=90*1000;
+const MEDICINE_DEADLINE=30_000;
+const SPAWN_INTERVALS=[22_000,16_000,11_000,7_500];
+const WAVE_PACE=['1 por vez · 22 s','2 por vez · 16 s','3 por vez · 11 s','4 por vez · 7,5 s'];
+const DIRS=[[-1,0],[1,0],[0,-1],[0,1]],$=id=>document.getElementById(id);
+const canvas=$('game'),ctx=canvas.getContext('2d');canvas.width=GRID_W*CELL*2;canvas.height=GRID_H*CELL*2;ctx.scale(2,2);
 
-// A*: encontra uma rota curta pelas casas livres do mapa.
-function astar(start,target){
- const key=(p)=>p[0]*W+p[1],h=(p)=>Math.abs(p[0]-target[0])+Math.abs(p[1]-target[1]);
- const open=[{p:start,g:0,f:h(start),prev:null}],best=new Map([[key(start),0]]),closed=new Set();
+const grid=Array.from({length:GRID_H},(_,r)=>Array.from({length:GRID_W},(_,c)=>(r===0||r===GRID_H-1||c===0||c===GRID_W-1)?'#':'.'));
+for(let r=1;r<=6;r++)grid[r][7]='#';grid[3][7]='.';
+for(let r=1;r<=6;r++)grid[r][15]='#';grid[4][15]='.';
+for(let r=8;r<=13;r++)grid[r][7]='#';grid[10][7]='.';
+for(let r=8;r<=13;r++)grid[r][15]='#';grid[11][15]='.';
+
+const ENTRY=[7,11],PHARMACY=[2,10],PLAYER_START=[7,12];
+const BED_POSITIONS=[[2,2],[3,5],[5,2],[9,2],[12,5],[2,18],[3,20],[5,18],[9,20],[12,18]];
+const BEDS=BED_POSITIONS.map((pos,i)=>({id:i+1,pos,reservedBy:null,status:'Livre'}));
+const QUEUE_SPOTS=[[7,11],[6,11],[8,11],[7,10],[7,12],[6,10],[8,12],[6,12],[8,10]];
+const SEVERITIES=[
+ {name:'Verde',color:'#20a879',weight:3,doses:1,points:10},
+ {name:'Amarelo',color:'#e7aa2e',weight:2,doses:2,points:20},
+ {name:'Vermelho',color:'#e8505b',weight:1,doses:3,points:30}
+];
+const STATE_LABEL={fila:'Na fila',indoParaLeito:'Indo ao leito',aguardandoCura:'Aguardando remédio',critico:'Crítico — menos de 10 s'};
+let S,lastMoveAt=0;
+
+function isWall(pos){return pos[0]<0||pos[0]>=GRID_H||pos[1]<0||pos[1]>=GRID_W||grid[pos[0]][pos[1]]==='#'}
+function same(a,b){return a[0]===b[0]&&a[1]===b[1]}
+function distance(a,b){return Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])}
+function patientAt(pos,exceptId=null){return S.patients.some(p=>p.id!==exceptId&&same(p.pos,pos))}
+
+// A*: Manhattan como heurística; evita congestionamentos quando há outro caminho disponível.
+function findPath(start,target,actor=null){
+ const key=p=>p[0]*GRID_W+p[1],heuristic=p=>Math.abs(p[0]-target[0])+Math.abs(p[1]-target[1]);
+ const open=[{pos:[...start],g:0,f:heuristic(start),prev:null}],best=new Map([[key(start),0]]),closed=new Set();
  while(open.length){
-  open.sort((a,b)=>a.f-b.f);const n=open.shift(),k=key(n.p);
-  if(closed.has(k))continue;closed.add(k);
-  if(eq(n.p,target)){const path=[];for(let q=n;q;q=q.prev)path.unshift(q.p);return path}
-  for(const [dr,dc] of D){const p=[n.p[0]+dr,n.p[1]+dc],pk=key(p),g=n.g+1;
-   if(wall(...p)||closed.has(pk)||g>=(best.get(pk)??Infinity))continue;
-   best.set(pk,g);open.push({p,g,f:g+h(p),prev:n});
+  open.sort((a,b)=>a.f-b.f);const n=open.shift(),k=key(n.pos);if(closed.has(k))continue;closed.add(k);
+  if(same(n.pos,target)){const path=[];for(let q=n;q;q=q.prev)path.unshift(q.pos);return path}
+  for(const [dr,dc] of DIRS){
+   const pos=[n.pos[0]+dr,n.pos[1]+dc],pk=key(pos);if(isWall(pos)||closed.has(pk))continue;
+   const crowd=patientAt(pos,actor?.id)?3:0,g=n.g+1+crowd;
+   if(g>=(best.get(pk)??Infinity))continue;
+   best.set(pk,g);open.push({pos,g,f:g+heuristic(pos),prev:n});
   }
  }
- return [start];
+ return [];
 }
 
-function seesPlayer(from,to){
- if(eq(from,to))return true;
- if(from[0]===to[0]){const dc=Math.sign(to[1]-from[1]);for(let c=from[1]+dc;c!==to[1];c+=dc)if(wall(from[0],c))return false;return true}
- if(from[1]===to[1]){const dr=Math.sign(to[0]-from[0]);for(let r=from[0]+dr;r!==to[0];r+=dr)if(wall(r,from[1]))return false;return true}
- return false;
-}
-
-function moveGuard(g){
- if(seesPlayer(g.p,S.p)){g.state='perseguindo';g.lastSeen=[...S.p]}
- else if(g.state==='perseguindo')g.state='investigando';
- else if(g.state==='investigando'&&eq(g.p,g.lastSeen)){g.state='patrulhando';g.lastSeen=null}
-
- if(g.state==='patrulhando'){
-  const next=(g.patrolIndex+1)%g.route.length;
-  if(eq(g.p,g.route[next]))g.patrolIndex=next;
-  const path=astar(g.p,g.route[(g.patrolIndex+1)%g.route.length]);
-  if(path.length>1)g.p=[...path[1]];
- }else{
-  const target=g.state==='perseguindo'?S.p:g.lastSeen,path=astar(g.p,target);
-  if(path.length>1)g.p=[...path[1]];
- }
- if(eq(g.p,S.p))S.over=-1;
-}
-
-// ---------- Turnos ----------
-function step(){
- if(S.over)return;
- S.turn++;
- if(S.guards.some(g=>eq(S.p,g.p))){S.over=-1;return draw()}
- if(eq(S.p,EXIT)){if(S.has){S.over=1;return draw()}S.msg='A saída só abre com a relíquia.'}
- for(const g of S.guards){moveGuard(g);if(S.over)return draw()}
- draw();
-}
-function go(m){
- if(S.over)return;
- const r=S.p[0]+D[m][0],c=S.p[1]+D[m][1];
- if(r<0||r>=H||c<0||c>=W||wall(r,c))return;
- S.msg='';S.p=[r,c];
- if(!S.has&&eq(S.p,RELIC)){S.has=true;S.msg='Relíquia roubada! Corra para a saída 🚪.'}
- step();
-}
-function act(k){if(k=='r')init();else{S.msg='';step()}}
 function init(){
- S={p:[...START],guards:GUARD_PATROLS.map(route=>({p:[...route[0]],route,state:'patrulhando',patrolIndex:0,lastSeen:null})),has:false,turn:0,over:0,msg:''};
+ for(const bed of BEDS){bed.reservedBy=null;bed.status='Livre'}
+ S={player:[...PLAYER_START],medicine:false,patients:[],nextId:1,tick:0,elapsed:0,nextSpawn:5_000,score:0,saved:0,lost:0,paused:false,over:false,debug:false,lastWave:1,message:'Os pacientes estão chegando.'};
+ $('overlay').classList.add('hidden');$('pauseBtn')?.classList.remove('active');updateUI();draw();
+}
+
+function currentWave(){return Math.min(4,Math.floor(S.elapsed/WAVE_MS)+1)}
+function spawnPatient(){
+ const roll=Math.random()*100;
+ const severity=roll<40?SEVERITIES[0]:roll<80?SEVERITIES[1]:SEVERITIES[2];
+ const id=S.nextId++,p={id,name:`Paciente ${String(id).padStart(2,'0')}`,pos:[...ENTRY],state:'fila',severity,medicineTimer:null,medsGiven:0,medsNeeded:severity.doses,points:severity.points,created:S.tick,bedId:null,path:[]};
+ const waiting=S.patients.filter(other=>other.state==='fila').length;p.pos=[...(QUEUE_SPOTS[waiting]||QUEUE_SPOTS[QUEUE_SPOTS.length-1])];
+ S.patients.push(p);S.message=`${p.name} chegou: prioridade ${severity.name.toLowerCase()}, precisa de ${p.medsNeeded} ${p.medsNeeded===1?'remédio':'remédios'}.`;
+}
+
+function allocateBeds(){
+ const waiting=S.patients.filter(p=>p.state==='fila').sort((a,b)=>a.severity.weight-b.severity.weight||a.created-b.created);
+ for(const p of waiting){
+  const free=BEDS.filter(b=>b.reservedBy===null);
+  if(!free.length)break;
+  const bed=free[Math.floor(Math.random()*free.length)];bed.reservedBy=p.id;bed.status='Reservado';p.bedId=bed.id;p.state='indoParaLeito';p.path=[];
+  S.message=`${p.name} recebeu o leito ${bed.id}.`;
+ }
+}
+
+function releaseBed(p){const bed=BEDS.find(b=>b.id===p.bedId);if(bed){bed.reservedBy=null;bed.status='Livre'}}
+function losePatient(p){S.lost++;S.score-=p.points;S.message=`${p.name} morreu: −${p.points} pontos.`;releaseBed(p);S.patients=S.patients.filter(other=>other.id!==p.id)}
+
+function movePatient(p){
+ if(p.state!=='indoParaLeito')return;
+ const bed=BEDS.find(b=>b.id===p.bedId);if(!bed)return;
+ p.path=findPath(p.pos,bed.pos,p);
+ if(p.path.length>1)p.pos=[...p.path[1]];
+ if(same(p.pos,bed.pos)){p.state='aguardandoCura';p.medicineTimer=MEDICINE_DEADLINE;bed.status='Ocupado';p.path=[];S.message=`${p.name} chegou ao leito: você tem 30 s para a primeira dose.`}
+}
+
+function tick(){
+ if(S.paused||S.over)return;
+ S.tick++;S.elapsed=Math.min(TOTAL_MS,S.elapsed+TICK_MS);
+ if(S.elapsed>=TOTAL_MS){finishShift();updateUI();draw();return}
+ const wave=currentWave();
+ if(wave!==S.lastWave){S.lastWave=wave;S.message=`Onda ${wave}: ${WAVE_PACE[wave-1].toLowerCase()}.`}
+ if(S.elapsed>=S.nextSpawn){
+  for(let i=0;i<wave;i++)spawnPatient();
+  S.message=`Onda ${wave}: chegaram ${wave} ${wave===1?'paciente':'pacientes'} de uma vez.`;
+  S.nextSpawn=S.elapsed+SPAWN_INTERVALS[wave-1];
+ }
+ allocateBeds();
+ for(const p of [...S.patients]){
+  if(['aguardandoCura','critico'].includes(p.state)){
+   p.medicineTimer=Math.max(0,p.medicineTimer-TICK_MS);
+   if(p.medicineTimer<=0){losePatient(p);continue}
+   p.state=p.medicineTimer<=10_000?'critico':'aguardandoCura';
+  }else movePatient(p);
+ }
+ allocateBeds();updateUI();draw();
+}
+
+function movePlayer(dr,dc){
+ if(S.paused||S.over)return;
+ const now=performance.now();if(now-lastMoveAt<125)return;lastMoveAt=now;
+ const pos=[S.player[0]+dr,S.player[1]+dc];if(!isWall(pos))S.player=pos;
  draw();
 }
 
-// ---------- Desenho ----------
-const cell=(r,c,f)=>{x.fillStyle=f;x.fillRect(c*T,r*T,T,T)};
-const em=(ch,r,c,s=30,dx=0,dy=0)=>{x.font=s+'px serif';x.fillText(ch,c*T+T/2+dx,r*T+T/2+dy)};
-function draw(){
- for(let r=0;r<H;r++)for(let c=0;c<W;c++){
-  if(wall(r,c)){cell(r,c,'#2b2940');x.fillStyle='#383554';x.fillRect(c*T+3,r*T+3,T-6,T-6)}
-  else cell(r,c,(r+c)%2?'#cdd3da':'#c4cbd3');
+function interact(){
+ if(S.paused||S.over)return;
+ if(!S.medicine){
+  if(distance(S.player,PHARMACY)<=1){S.medicine=true;S.message='Você pegou um remédio. Leve-o a um paciente.'}
+  else S.message='Vá até a farmácia 💊 e aperte Espaço para pegar um remédio.';
+ }else{
+  const patient=S.patients.find(p=>['aguardandoCura','critico'].includes(p.state)&&distance(S.player,p.pos)<=1);
+  if(patient){
+   patient.medsGiven++;S.medicine=false;
+   if(patient.medsGiven>=patient.medsNeeded){
+    S.saved++;S.score+=patient.points;releaseBed(patient);S.patients=S.patients.filter(other=>other.id!==patient.id);
+    S.message=`${patient.name} recebeu alta: +${patient.points} pontos.`;
+   }else{
+    patient.medicineTimer=MEDICINE_DEADLINE;patient.state='aguardandoCura';
+    S.message=`Dose ${patient.medsGiven}/${patient.medsNeeded} entregue. Prazo reiniciado: 30 s.`;
+   }
+  }
+  else S.message='Fique ao lado de um paciente e aperte Espaço para entregar o remédio.';
  }
- cell(EXIT[0],EXIT[1],'#a9d8bd');
-
- em('🚪',EXIT[0],EXIT[1]);
- if(!S.has)em('🏺',RELIC[0],RELIC[1]);
- for(const g of S.guards)em('💂',g.p[0],g.p[1]);
- em('🦹',S.p[0],S.p[1]);
- if(S.has)em('🏺',S.p[0],S.p[1],16,13,-13);
- if(S.over){
-  const w=W*T,h=H*T;x.fillStyle='rgba(8,8,16,.68)';x.fillRect(0,0,w,h);
-  x.fillStyle='#fff';x.font='600 44px '+FF;x.fillText(S.over>0?'🏆 Você escapou!':'🚨 O guarda pegou você!',w/2,h/2-16);
-  x.font='22px '+FF;x.fillText('Turnos: '+S.turn+'. Pressione R para jogar de novo.',w/2,h/2+32);
- }
- const stateName={patrulhando:'Patrulha',perseguindo:'Perseguição',investigando:'Investigação'};
- $('hud').innerHTML=`Turno <b>${S.turn}</b><br>Guarda externo: <b>${stateName[S.guards[0].state]}</b><br>Guarda interno: <b>${stateName[S.guards[1].state]}</b><br>Relíquia: <b>${S.has?'na mochila':'ainda no museu'}</b><br>${S.msg||(S.has?'Leve a relíquia até a saída 🚪.':'Passe por cima da relíquia 🏺 para pegá-la.')}<small>Setas ou WASD movem o supervilão 🦹. Cada guarda 💂 anda uma casa por turno. <kbd>Espaço</kbd> espera um turno. <kbd>R</kbd> reinicia.</small>`;
+ updateUI();draw();
 }
 
-addEventListener('keydown',e=>{
+function finishShift(){
+ S.over=true;S.message='O plantão de 6 minutos terminou.';
+ $('overlay').innerHTML=`<div class="overlay-box"><h2>Plantão encerrado</h2><p>Pontuação final: ${S.score}<br>Pacientes salvos: ${S.saved}<br>Pacientes perdidos: ${S.lost}</p><button id="playAgain">Jogar novamente</button></div>`;
+ $('overlay').classList.remove('hidden');$('playAgain').addEventListener('click',init);
+}
+
+function togglePause(){if(S.over)return;S.paused=!S.paused;$('pauseBtn')?.classList.toggle('active',S.paused);S.message=S.paused?'Plantão pausado.':'Plantão retomado.';updateUI();draw()}
+
+function updateUI(){
+ const remaining=Math.max(0,TOTAL_MS-S.elapsed),mins=Math.floor(remaining/60000),secs=Math.floor((remaining%60000)/1000);
+ $('clock').textContent=`${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
+ const wave=currentWave();$('wave').textContent=`Onda ${wave} de 4`;$('wavePace').textContent=WAVE_PACE[wave-1];
+ $('score').textContent=S.score;$('saved').textContent=S.saved;$('lost').textContent=S.lost;
+ $('message').textContent=S.paused?'Plantão pausado.':S.message;
+ $('inventory').textContent=`Remédio: ${S.medicine?'na mão':'nenhum'}`;
+}
+
+function draw(){
+ ctx.clearRect(0,0,GRID_W*CELL,GRID_H*CELL);
+ for(let r=0;r<GRID_H;r++)for(let c=0;c<GRID_W;c++){
+  const x=c*CELL,y=r*CELL;
+  if(grid[r][c]==='#'){ctx.fillStyle='#243647';ctx.fillRect(x,y,CELL,CELL);ctx.fillStyle='#2d4153';ctx.fillRect(x+2,y+2,CELL-4,CELL-4)}
+  else{ctx.fillStyle=(r+c)%2?'#d8e2e2':'#cfdddc';ctx.fillRect(x,y,CELL,CELL);ctx.strokeStyle='#c0cece';ctx.lineWidth=.6;ctx.strokeRect(x+.5,y+.5,CELL-1,CELL-1)}
+ }
+ drawIcon(ENTRY,'🚑','#b2d9e8');ctx.fillStyle='#263b4a';ctx.font='bold 8px sans-serif';ctx.textAlign='center';ctx.fillText('ENTRADA',ENTRY[1]*CELL+CELL/2,ENTRY[0]*CELL+CELL-3);
+ drawIcon(PHARMACY,'💊','#c1d8ed');ctx.fillStyle='#263b4a';ctx.font='bold 8px sans-serif';ctx.textAlign='center';ctx.fillText('FARMÁCIA',PHARMACY[1]*CELL+CELL/2,PHARMACY[0]*CELL+CELL-3);
+ for(const bed of BEDS){const color=bed.status==='Livre'?'#b5d8ce':bed.status==='Reservado'?'#efd18b':'#e9aaa3';drawIcon(bed.pos,'🛏️',color)}
+ if(S.debug)drawDebug();
+ for(const p of S.patients)drawPatient(p);
+ drawIcon(S.player,S.medicine?'🧍💊':'🧍','#a9d3ee',S.medicine?18:23);
+}
+
+function drawIcon(pos,icon,bg,size=23){const x=pos[1]*CELL,y=pos[0]*CELL;ctx.fillStyle=bg;ctx.fillRect(x+2,y+2,CELL-4,CELL-4);ctx.font=`${size}px "Segoe UI Emoji",sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(icon,x+CELL/2,y+CELL/2-1)}
+function drawPatient(p){
+ const x=p.pos[1]*CELL,y=p.pos[0]*CELL;ctx.fillStyle=p.severity.color;ctx.beginPath();ctx.arc(x+CELL/2,y+CELL/2+8,5,0,Math.PI*2);ctx.fill();
+ ctx.font='22px "Segoe UI Emoji",sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('🧑',x+CELL/2,y+CELL/2-4);
+ const waiting=['aguardandoCura','critico'].includes(p.state),progress=waiting?p.medicineTimer/MEDICINE_DEADLINE*100:0;
+ ctx.fillStyle='#374b56';ctx.fillRect(x+6,y+3,CELL-12,3);if(waiting){ctx.fillStyle=p.severity.color;ctx.fillRect(x+6,y+3,(CELL-12)*Math.max(0,progress)/100,3);ctx.fillStyle='#253744';ctx.font='bold 7px sans-serif';ctx.textAlign='right';ctx.fillText(`${Math.ceil(p.medicineTimer/1000)}s`,x+CELL-4,y+11)}
+ ctx.fillStyle='#253744';ctx.font='bold 8px sans-serif';ctx.textAlign='center';ctx.fillText(`💊 ${p.medsGiven}/${p.medsNeeded}`,x+CELL/2,y+CELL-4);
+ ctx.fillStyle='#253744';ctx.font='bold 6px sans-serif';ctx.textAlign='left';ctx.fillText(`${p.points}pt`,x+3,y+11);
+ if(S.debug){const label={fila:'FILA',indoParaLeito:'LEITO',aguardandoCura:'AGUARDA',critico:'CRÍTICO'}[p.state];ctx.font='bold 7px sans-serif';ctx.textAlign='center';ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.strokeText(label,x+CELL/2,y-2);ctx.fillStyle='#14232d';ctx.fillText(label,x+CELL/2,y-2)}
+}
+
+function drawDebug(){
+ for(const p of S.patients){if(p.path.length<2)continue;ctx.beginPath();ctx.strokeStyle=p.severity.color;ctx.lineWidth=2;ctx.setLineDash([4,3]);p.path.forEach((pos,i)=>{const x=pos[1]*CELL+CELL/2,y=pos[0]*CELL+CELL/2;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();ctx.setLineDash([])}
+ ctx.fillStyle='#10202b';ctx.font='bold 11px sans-serif';ctx.textAlign='left';ctx.fillText('F1 · Rotas A* / estados FSM',8,14);
+}
+
+const keys={arrowup:[-1,0],w:[-1,0],arrowdown:[1,0],s:[1,0],arrowleft:[0,-1],a:[0,-1],arrowright:[0,1],d:[0,1]};
+window.addEventListener('keydown',e=>{
  if(e.ctrlKey||e.metaKey||e.altKey)return;
- const k=e.key.toLowerCase(),m={arrowup:0,w:0,arrowdown:1,s:1,arrowleft:2,a:2,arrowright:3,d:3}[k];
- if(m!==undefined){e.preventDefault();go(m)}
- else if(k==' '||k=='r'){e.preventDefault();act(k)}
+ const k=e.key.toLowerCase();
+ if(keys[k]){e.preventDefault();movePlayer(...keys[k])}
+ else if(k===' '){e.preventDefault();interact()}
+ else if(k==='p'){e.preventDefault();togglePause()}
+ else if(k==='r'){e.preventDefault();init()}
+ else if(k==='f1'){e.preventDefault();S.debug=!S.debug;draw()}
 });
-document.querySelector('.pad').onclick=e=>{const b=e.target.closest('button');if(b){b.hasAttribute('data-m')?go(Number(b.dataset.m)):act(b.dataset.k);b.blur()}};
-init();
+$('restartBtn').addEventListener('click',init);
+init();setInterval(tick,TICK_MS);
