@@ -22,6 +22,7 @@ const SEVERITIES=[
  {name:'Vermelho',color:'#e8505b',weight:1,doses:3,points:30}
 ];
 const STATE_LABEL={fila:'Na fila',indoParaLeito:'Indo ao leito',aguardandoCura:'Aguardando remédio',critico:'Crítico — menos de 10 s'};
+const NURSE_LABEL={ocioso:'Ocioso',reavaliando:'Escolhendo paciente',indoFarmacia:'Indo à farmácia',buscandoRemedio:'Pegando remédio',indoPaciente:'Indo ao leito',entregando:'Entregando dose'};
 let S,lastMoveAt=0;
 
 function isWall(pos){return pos[0]<0||pos[0]>=GRID_H||pos[1]<0||pos[1]>=GRID_W||grid[pos[0]][pos[1]]==='#'}
@@ -48,7 +49,7 @@ function findPath(start,target,actor=null){
 
 function init(){
  for(const bed of BEDS){bed.reservedBy=null;bed.status='Livre'}
- S={player:[...PLAYER_START],medicine:false,patients:[],nextId:1,tick:0,elapsed:0,nextSpawn:5_000,score:0,saved:0,lost:0,paused:false,over:false,debug:false,lastWave:1,message:'Os pacientes estão chegando.'};
+ S={player:[...PLAYER_START],nurse:{pos:[7,10],state:'ocioso',targetId:null,hasMedicine:false,path:[]},medicine:false,patients:[],nextId:1,tick:0,elapsed:0,nextSpawn:5_000,score:0,saved:0,lost:0,paused:false,over:false,debug:false,lastWave:1,message:'Os pacientes estão chegando.'};
  $('overlay').classList.add('hidden');$('pauseBtn')?.classList.remove('active');updateUI();draw();
 }
 
@@ -74,12 +75,65 @@ function allocateBeds(){
 function releaseBed(p){const bed=BEDS.find(b=>b.id===p.bedId);if(bed){bed.reservedBy=null;bed.status='Livre'}}
 function losePatient(p){S.lost++;S.score-=p.points;S.message=`${p.name} morreu: −${p.points} pontos.`;releaseBed(p);S.patients=S.patients.filter(other=>other.id!==p.id)}
 
+function deliverDose(patient,who){
+ patient.medsGiven++;
+ if(patient.medsGiven>=patient.medsNeeded){
+  S.saved++;S.score+=patient.points;releaseBed(patient);S.patients=S.patients.filter(other=>other.id!==patient.id);
+  S.message=`${who} estabilizou ${patient.name}: +${patient.points} pontos.`;
+ }else{
+  patient.medicineTimer=MEDICINE_DEADLINE;patient.state='aguardandoCura';
+  S.message=`${who} entregou a dose ${patient.medsGiven}/${patient.medsNeeded}. O prazo reiniciou em 30 s.`;
+ }
+}
+
 function movePatient(p){
  if(p.state!=='indoParaLeito')return;
  const bed=BEDS.find(b=>b.id===p.bedId);if(!bed)return;
  p.path=findPath(p.pos,bed.pos,p);
  if(p.path.length>1)p.pos=[...p.path[1]];
  if(same(p.pos,bed.pos)){p.state='aguardandoCura';p.medicineTimer=MEDICINE_DEADLINE;bed.status='Ocupado';p.path=[];S.message=`${p.name} chegou ao leito: você tem 30 s para a primeira dose.`}
+}
+
+function nurseTarget(){return S.patients.find(p=>p.id===S.nurse.targetId)}
+function needsDose(p){return p&&['aguardandoCura','critico'].includes(p.state)&&p.medsGiven<p.medsNeeded}
+function chooseNurseTarget(){
+ return S.patients.filter(needsDose).sort((a,b)=>(a.medicineTimer??MEDICINE_DEADLINE)-(b.medicineTimer??MEDICINE_DEADLINE)||a.severity.weight-b.severity.weight||a.created-b.created)[0]||null;
+}
+function pathToPatient(n,p){
+ const goals=DIRS.map(([dr,dc])=>[p.pos[0]+dr,p.pos[1]+dc]).filter(pos=>!isWall(pos));
+ return goals.map(goal=>findPath(n.pos,goal)).filter(path=>path.length).sort((a,b)=>a.length-b.length)[0]||[];
+}
+function moveNurse(){
+ const n=S.nurse;let target=nurseTarget();
+ if(n.targetId!==null&&!needsDose(target)){n.targetId=null;n.state='reavaliando';target=null;n.path=[]}
+
+ if(n.state==='entregando'){
+  if(needsDose(target)&&n.hasMedicine){n.hasMedicine=false;deliverDose(target,'Enfermeiro auxiliar')}
+  n.targetId=null;n.state='reavaliando';n.path=[];return;
+ }
+ if(n.state==='ocioso'||n.state==='reavaliando'){
+  target=chooseNurseTarget();
+  if(!target){n.targetId=null;n.state='ocioso';n.path=[];return}
+  n.targetId=target.id;n.state=n.hasMedicine?'indoPaciente':'indoFarmacia';
+ }
+ if(n.state==='buscandoRemedio'){
+  n.hasMedicine=true;n.state='indoPaciente';n.path=[];return;
+ }
+ if(n.state==='indoFarmacia'){
+  if(same(n.pos,PHARMACY)){n.state='buscandoRemedio';n.path=[];return}
+  n.path=findPath(n.pos,PHARMACY);
+  if(n.path.length>1)n.pos=[...n.path[1]];
+  if(same(n.pos,PHARMACY)){n.state='buscandoRemedio';n.path=[]}
+  return;
+ }
+ if(n.state==='indoPaciente'){
+  target=nurseTarget();if(!needsDose(target)){n.targetId=null;n.state='reavaliando';n.path=[];return}
+  if(distance(n.pos,target.pos)<=1){n.state=n.hasMedicine?'entregando':'indoFarmacia';n.path=[];return}
+  if(!n.hasMedicine){n.state='indoFarmacia';return}
+  n.path=pathToPatient(n,target);
+  if(n.path.length>1)n.pos=[...n.path[1]];
+  if(distance(n.pos,target.pos)<=1){n.state='entregando';n.path=[]}
+ }
 }
 
 function tick(){
@@ -101,6 +155,7 @@ function tick(){
    p.state=p.medicineTimer<=10_000?'critico':'aguardandoCura';
   }else movePatient(p);
  }
+ moveNurse();
  allocateBeds();updateUI();draw();
 }
 
@@ -119,14 +174,7 @@ function interact(){
  }else{
   const patient=S.patients.find(p=>['aguardandoCura','critico'].includes(p.state)&&distance(S.player,p.pos)<=1);
   if(patient){
-   patient.medsGiven++;S.medicine=false;
-   if(patient.medsGiven>=patient.medsNeeded){
-    S.saved++;S.score+=patient.points;releaseBed(patient);S.patients=S.patients.filter(other=>other.id!==patient.id);
-    S.message=`${patient.name} recebeu alta: +${patient.points} pontos.`;
-   }else{
-    patient.medicineTimer=MEDICINE_DEADLINE;patient.state='aguardandoCura';
-    S.message=`Dose ${patient.medsGiven}/${patient.medsNeeded} entregue. Prazo reiniciado: 30 s.`;
-   }
+   S.medicine=false;deliverDose(patient,'Você');
   }
   else S.message='Fique ao lado de um paciente e aperte Espaço para entregar o remédio.';
  }
@@ -148,6 +196,7 @@ function updateUI(){
  $('score').textContent=S.score;$('saved').textContent=S.saved;$('lost').textContent=S.lost;
  $('message').textContent=S.paused?'Plantão pausado.':S.message;
  $('inventory').textContent=`Remédio: ${S.medicine?'na mão':'nenhum'}`;
+ const assigned=nurseTarget();$('nurseStatus').textContent=`Auxiliar: ${NURSE_LABEL[S.nurse.state]}${assigned?` · ${assigned.name}`:''}${S.nurse.hasMedicine?' · com remédio':''}`;
 }
 
 function draw(){
@@ -162,6 +211,8 @@ function draw(){
  for(const bed of BEDS){const color=bed.status==='Livre'?'#b5d8ce':bed.status==='Reservado'?'#efd18b':'#e9aaa3';drawIcon(bed.pos,'🛏️',color)}
  if(S.debug)drawDebug();
  for(const p of S.patients)drawPatient(p);
+ drawIcon(S.nurse.pos,S.nurse.hasMedicine?'🧑‍⚕️💊':'🧑‍⚕️','#d7c9f1',S.nurse.hasMedicine?18:22);
+ if(S.debug){ctx.font='bold 7px sans-serif';ctx.textAlign='center';ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.strokeText(NURSE_LABEL[S.nurse.state],S.nurse.pos[1]*CELL+CELL/2,S.nurse.pos[0]*CELL-2);ctx.fillStyle='#362c4d';ctx.fillText(NURSE_LABEL[S.nurse.state],S.nurse.pos[1]*CELL+CELL/2,S.nurse.pos[0]*CELL-2)}
  drawIcon(S.player,S.medicine?'🧍💊':'🧍','#a9d3ee',S.medicine?18:23);
 }
 
@@ -178,6 +229,7 @@ function drawPatient(p){
 
 function drawDebug(){
  for(const p of S.patients){if(p.path.length<2)continue;ctx.beginPath();ctx.strokeStyle=p.severity.color;ctx.lineWidth=2;ctx.setLineDash([4,3]);p.path.forEach((pos,i)=>{const x=pos[1]*CELL+CELL/2,y=pos[0]*CELL+CELL/2;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();ctx.setLineDash([])}
+ if(S.nurse.path.length>1){ctx.beginPath();ctx.strokeStyle='#7546b8';ctx.lineWidth=3;ctx.setLineDash([5,3]);S.nurse.path.forEach((pos,i)=>{const x=pos[1]*CELL+CELL/2,y=pos[0]*CELL+CELL/2;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();ctx.setLineDash([])}
  ctx.fillStyle='#10202b';ctx.font='bold 11px sans-serif';ctx.textAlign='left';ctx.fillText('F1 · Rotas A* / estados FSM',8,14);
 }
 
