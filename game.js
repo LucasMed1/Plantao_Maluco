@@ -1,4 +1,4 @@
-// Plantão Hospitalar: protótipo de logística com A* e FSM em JavaScript puro.
+// Configurações do mapa e da partida.
 const GRID_W=23,GRID_H=15,CELL=36,TICK_MS=450,TOTAL_MS=6*60*1000,WAVE_MS=90*1000;
 const MEDICINE_DEADLINE=30_000;
 const SPAWN_INTERVALS=[22_000,16_000,11_000,7_500];
@@ -30,7 +30,7 @@ function same(a,b){return a[0]===b[0]&&a[1]===b[1]}
 function distance(a,b){return Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])}
 function patientAt(pos,exceptId=null){return S.patients.some(p=>p.id!==exceptId&&same(p.pos,pos))}
 
-// A*: Manhattan como heurística; evita congestionamentos quando há outro caminho disponível.
+// A* calcula a rota; Manhattan estima a distância que falta.
 function findPath(start,target,actor=null){
  const key=p=>p[0]*GRID_W+p[1],heuristic=p=>Math.abs(p[0]-target[0])+Math.abs(p[1]-target[1]);
  const open=[{pos:[...start],g:0,f:heuristic(start),prev:null}],best=new Map([[key(start),0]]),closed=new Set();
@@ -245,3 +245,5 @@ window.addEventListener('keydown',e=>{
 });
 $('restartBtn').addEventListener('click',init);
 init();setInterval(tick,TICK_MS);
+
+
